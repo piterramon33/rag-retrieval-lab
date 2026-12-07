@@ -1,0 +1,168 @@
+# rag-retrieval-lab
+
+**A RAG pipeline built to be measured: local vector embeddings, BM25 + dense hybrid search, cross-encoder and LLM reranking, and an evaluation harness that tells you whether a change actually helped.**
+
+Most RAG tutorials stop at "it returns something plausible". This repo treats retrieval as the part to engineer: every component sits behind a small interface, and one YAML file runs a grid of setups over a public benchmark. You get nDCG, recall, MRR and MAP, a paired significance test against a baseline, and the latency of each stage, per query.
+
+## Features
+
+- **Local embeddings, no API key.** `BAAI/bge-small-en-v1.5` (or any fastembed model) through ONNX on the CPU. Queries and documents are encoded with their own methods (`query_embed` vs `embed`), as BGE-style models expect. Embedding matrices are cached on disk, so re-running an experiment skips corpus encoding.
+- **Exact vector search.** Brute-force cosine search on a numpy matrix: recall numbers reflect the embedding model, not approximate-nearest-neighbour error.
+- **BM25** (Okapi, Lucene-style IDF) on an inverted index, with no extra dependency.
+- **Hybrid fusion:** reciprocal rank fusion or a weighted sum of min-max-normalised scores.
+- **Sentence-aware chunking** with overlap. Retrieval runs over chunks, but results are returned per document (the best chunk wins), so metrics against document-level relevance labels stay correct.
+- **Rerankers:** a local cross-encoder (`Xenova/ms-marco-MiniLM-L-6-v2`, Apache-2.0), a listwise LLM reranker (Claude with structured JSON output), and a lexical baseline. Only the top `rerank_depth` candidates are reranked.
+- **Evaluation harness:** nDCG@k (graded, linear gain, comparable with published BEIR numbers), Recall@k, MRR@k, MAP@k, Precision@k and Hit@k. Each run is compared with the baseline using a paired randomization test (10,000 sign flips), a bootstrap 95% CI and per-query win/loss counts. Latency is reported per stage (p50 / p95).
+- **Answer generation with citations:** retrieved passages are numbered, the model cites them as `[n]`, and the CLI shows which sources were cited.
+- **Offline by design for tests:** a deterministic hashing embedder, a lexical reranker and a fake LLM. The test suite and CI need no network and no model downloads.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Q[Query] --> E[Embed query<br/>bge-small · ONNX]
+    Q --> B[BM25<br/>inverted index]
+    E --> V[Vector index<br/>exact cosine]
+    V --> F{Fusion<br/>RRF · weighted}
+    B --> F
+    F --> D[Best chunk<br/>per document]
+    D --> R[Rerank top N<br/>cross-encoder · LLM]
+    R --> H[Ranked documents]
+    H --> G[Answer with<br/>citations · Claude]
+    H --> M[Metrics vs qrels<br/>nDCG · recall · MRR · MAP]
+    M --> S[Significance vs baseline<br/>+ latency per stage]
+
+    C[(Corpus)] --> K[Chunker] --> EC[Embed chunks<br/>cached on disk] --> V
+    K --> B
+```
+
+| Module | What it does |
+|---|---|
+| [`chunking.py`](src/raglab/chunking.py) | Sentence-aware chunks with word overlap |
+| [`embeddings.py`](src/raglab/embeddings.py) | `Embedder` interface, fastembed models, hashing fake, on-disk cache |
+| [`index.py`](src/raglab/index.py) / [`bm25.py`](src/raglab/bm25.py) | Exact cosine index, Okapi BM25 |
+| [`fusion.py`](src/raglab/fusion.py) | Reciprocal rank fusion, weighted score fusion |
+| [`rerankers.py`](src/raglab/rerankers.py) | Cross-encoder, listwise LLM, lexical |
+| [`retriever.py`](src/raglab/retriever.py) | `RetrievalConfig` + the pipeline, with per-stage timings |
+| [`metrics.py`](src/raglab/metrics.py) / [`stats.py`](src/raglab/stats.py) | IR metrics, randomization test, bootstrap CI |
+| [`experiment.py`](src/raglab/experiment.py) | YAML experiment grid → JSON + Markdown report |
+| [`generation.py`](src/raglab/generation.py) / [`llm.py`](src/raglab/llm.py) | Cited answers; Anthropic and fake providers |
+
+## Results
+
+All numbers below come from runs in this repo. The full output is in [`results/`](results/), and each table can be reproduced with the command above it. The hardware is a 4-core laptop CPU (Intel i5-1135G7) running other work at the same time.
+
+### BEIR SciFact
+
+SCIFACT_PLACEHOLDER
+
+### Bundled sample corpus (smoke test)
+
+`uv run raglab eval configs/sample.yaml`: 30 support articles, 24 queries.
+
+| Run | nDCG@10 | Recall@5 | MRR@10 | Hit@1 | Δ nDCG@10 vs dense [95% CI] | p | p50 latency |
+|---|---:|---:|---:|---:|---|---:|---:|
+| BM25 | 0.833 | 0.896 | 0.807 | 0.708 | −0.110 [−0.222, −0.007] | 0.06 | 0.2 ms |
+| **Dense (bge-small)** | **0.943** | 0.938 | 0.972 | 0.958 | baseline | | 19 ms |
+| Hybrid (RRF) | 0.902 | 0.917 | 0.895 | 0.833 | −0.041 [−0.112, +0.011] | 0.26 | 12 ms |
+| Dense + cross-encoder@20 | 0.931 | 0.917 | 0.958 | 0.958 | −0.012 [−0.108, +0.063] | 0.82 | 2.5 s |
+
+On 24 easy queries the small dense model is already close to the ceiling, and nothing beats it. BM25 loses on paraphrased questions ("send the bike back" for *returns*, "jet washer" for *pressure washer*), but none of the differences is significant at p < 0.05. This corpus exists to show the pipeline working in a minute, not to rank methods; with 24 queries, one or two queries decide every comparison.
+
+## Quickstart
+
+Requires Python 3.12 and [uv](https://docs.astral.sh/uv/).
+
+```bash
+git clone https://github.com/piterramon33/rag-retrieval-lab.git
+cd rag-retrieval-lab
+uv sync --extra bench
+```
+
+Search the bundled sample corpus (an e-bike support knowledge base). The first run downloads the two local models, about 150 MB:
+
+```bash
+uv run raglab search "my display shows E21 on hills" --mode hybrid --reranker cross-encoder
+```
+
+Run the benchmarks:
+
+```bash
+uv run raglab eval configs/offline.yaml   # no downloads, hashing embedder + fakes, seconds
+uv run raglab eval configs/sample.yaml    # real models on the sample corpus, about a minute
+uv run raglab eval configs/scifact.yaml   # downloads BEIR SciFact; tens of minutes on a CPU
+```
+
+Each run writes `results/<name>.json` (every metric, per-query scores, latencies) and `results/<name>.md` (the tables).
+
+Ask a question with Claude (`ant auth login`, or set `ANTHROPIC_API_KEY`), or offline with the fake provider:
+
+```bash
+uv run raglab ask "Can I take the bike on a plane?"
+uv run raglab ask "Can I take the bike on a plane?" --provider fake
+```
+
+Use it as a library:
+
+```python
+from raglab import RetrievalConfig, Retriever
+from raglab.datasets import load_dataset
+
+data = load_dataset("data/sample")
+retriever = Retriever(data.documents, RetrievalConfig(mode="hybrid", reranker="cross-encoder"))
+for hit in retriever.search("chain jumps when I pedal hard", k=3).hits:
+    print(hit.doc_id, hit.stage_scores)
+```
+
+### Write your own experiment
+
+```yaml
+name: my-experiment
+dataset: {beir: nfcorpus}          # any BEIR dataset on Hugging Face, or {path: my/dir}
+k_values: [1, 5, 10, 100]
+primary_metric: ndcg@10
+report_metrics: [ndcg@10, recall@100, mrr@10]
+baseline: dense
+defaults: {embedding_model: BAAI/bge-small-en-v1.5, candidates: 100}
+runs:
+  - {name: dense, mode: dense}
+  - {name: e5, mode: dense, embedding_model: intfloat/multilingual-e5-small}
+  - {name: hybrid+ce, mode: hybrid, reranker: cross-encoder, rerank_depth: 50}
+  - {name: hybrid+llm, mode: hybrid, reranker: llm, rerank_depth: 20}
+```
+
+Bring your own data in the BEIR layout: `corpus.jsonl` (`_id`, `title`, `text`), `queries.jsonl` (`_id`, `text`) and `qrels/test.tsv` (`query-id`, `corpus-id`, `score`, with a header row).
+
+## Configuration
+
+| Variable | Default | Purpose |
+|---|---|---|
+| `LLM_PROVIDER` | `anthropic` | `anthropic` or `fake` (offline, deterministic) |
+| `LLM_MODEL` | `claude-opus-5-5` | Model for answers and the `llm` reranker |
+| `LLM_EFFORT` | `medium` | `low` … `max` |
+| `ANTHROPIC_FALLBACKS` | `default` | Server-side refusal fallbacks; `off` sends plain requests |
+| `ANTHROPIC_API_KEY` | | Not needed after `ant auth login` |
+| `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Any fastembed text model, or `hashing` |
+| `RERANKER_MODEL` | `Xenova/ms-marco-MiniLM-L-6-v2` | Any fastembed cross-encoder |
+| `RAGLAB_CACHE_DIR` | `~/.cache/raglab` | Model files and the embedding cache |
+
+Copy `.env.example` to `.env` to set them.
+
+## Tests
+
+```bash
+uv run pytest          # 48 tests, offline
+uv run ruff check . && uv run ruff format --check .
+```
+
+The tests check the metrics against hand-computed cases (graded nDCG, a query with no relevant document retrieved, a relevant document never retrieved). They also cover chunk-to-document deduplication, rerank depth, fusion maths, the significance test, the request sent to the Anthropic API (through a stub client), the experiment runner and the CLI.
+
+## Notes and limits
+
+- The Claude code paths (answer generation, the `llm` reranker) are covered by tests through a stub client only. The benchmarks above use local models and make no API calls.
+- Latency was measured on a laptop CPU with other work running. Read it as an order of magnitude.
+- Exact search is O(N) per query. Beyond a few hundred thousand chunks, put an ANN index behind the same `search` method.
+
+## License
+
+[MIT](LICENSE)
