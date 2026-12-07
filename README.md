@@ -54,7 +54,24 @@ All numbers below come from runs in this repo. The full output is in [`results/`
 
 ### BEIR SciFact
 
-_The SciFact run (5,183 abstracts, 300 queries) is in progress; results will be added here._
+`uv run raglab eval configs/scifact.yaml`: 5,183 scientific abstracts, 300 test claims with expert relevance labels. All settings were fixed before the run; nothing was tuned on these queries. Full output: [`results/scifact.md`](results/scifact.md), [`results/scifact.json`](results/scifact.json).
+
+| Run | nDCG@10 | Recall@10 | Recall@100 | MRR@10 | Δ nDCG@10 vs dense [95% CI] | p | W/L | p50 latency |
+|---|---:|---:|---:|---:|---|---:|---|---:|
+| BM25 | 0.668 | 0.785 | 0.886 | 0.638 | −0.052 [−0.090, −0.014] | **0.009** | 53/81 | 3 ms |
+| Dense (bge-small) | 0.720 | 0.845 | 0.953 | 0.685 | baseline | | | 23 ms |
+| Hybrid, RRF | 0.711 | 0.832 | 0.968 | 0.678 | −0.009 [−0.037, +0.017] | 0.49 | 53/46 | 25 ms |
+| **Hybrid, weighted (α = 0.5)** | **0.736** | **0.873** | **0.972** | **0.700** | +0.016 [−0.008, +0.040] | 0.20 | 57/47 | 29 ms |
+| Dense + cross-encoder@20 | 0.699 | 0.829 | 0.953 | 0.664 | −0.021 [−0.048, +0.006] | 0.11 | 44/59 | 3.4 s |
+
+What the numbers support:
+
+- **The baselines line up with published figures.** BM25 at 0.668 and bge-small at 0.720 are close to what BEIR and the MTEB leaderboard report for SciFact. That is a useful check that chunking, deduplication and the metric code are right.
+- **Dense beats BM25, and that is the only significant difference.** Dense retrieval wins on nDCG@10 (p = 0.009) and finds more of the relevant abstracts in the top 100 (0.953 vs 0.886).
+- **Weighted hybrid is the best setup, but not significantly.** It leads on every metric, by +0.016 nDCG@10 and +0.028 recall@10, yet the confidence interval still includes zero. RRF, the usual default, does slightly worse than dense alone. How the two scores are combined matters more than whether you combine them.
+- **The cross-encoder made rankings worse here,** losing on 59 queries and winning on 44. `ms-marco-MiniLM-L-6-v2` is trained on web search queries; SciFact pairs scientific claims with abstracts, and the dense model already ranks them better than this small reranker does. It also adds about 3.3 s per query on this CPU. The lesson is to measure a reranker on your own data before adding it: it is not a free improvement. Try a larger or domain-matched model (`BAAI/bge-reranker-base` is supported) or the `llm` reranker in the same YAML.
+
+Run time on the laptop: about 60 minutes to embed the corpus the first time (cached afterwards), then 19 minutes for all five runs, 17 of them in the cross-encoder.
 
 ### Bundled sample corpus (smoke test)
 
@@ -90,7 +107,7 @@ Run the benchmarks:
 ```bash
 uv run raglab eval configs/offline.yaml   # no downloads, hashing embedder + fakes, seconds
 uv run raglab eval configs/sample.yaml    # real models on the sample corpus, about a minute
-uv run raglab eval configs/scifact.yaml   # downloads BEIR SciFact; tens of minutes on a CPU
+uv run raglab eval configs/scifact.yaml   # downloads BEIR SciFact; ~1 h on a laptop CPU the first time
 ```
 
 Each run writes `results/<name>.json` (every metric, per-query scores, latencies) and `results/<name>.md` (the tables).
@@ -151,7 +168,7 @@ Copy `.env.example` to `.env` to set them.
 ## Tests
 
 ```bash
-uv run pytest          # 48 tests, offline
+uv run pytest          # 49 tests, offline
 uv run ruff check . && uv run ruff format --check .
 ```
 
