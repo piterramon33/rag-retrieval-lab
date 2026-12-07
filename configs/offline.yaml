@@ -1,0 +1,17 @@
+# Runs with no model download and no network: the deterministic hashing embedder and
+# the lexical reranker. Use it to try the harness; the numbers say nothing about
+# real embedding models.
+name: offline
+dataset: {path: data/sample}
+k_values: [1, 3, 5, 10]
+primary_metric: ndcg@10
+report_metrics: [ndcg@10, recall@5, mrr@10]
+baseline: dense
+defaults:
+  embedding_model: hashing
+  candidates: 30
+runs:
+  - {name: bm25, mode: bm25}
+  - {name: dense, mode: dense}
+  - {name: hybrid-rrf, mode: hybrid}
+  - {name: hybrid+lexical, mode: hybrid, reranker: lexical, rerank_depth: 20}
