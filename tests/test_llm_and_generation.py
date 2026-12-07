@@ -128,3 +128,22 @@ def test_anthropic_bad_stop_reasons_raise(stop_reason):
     client, _, _ = stub_client(stop_reason=stop_reason)
     with pytest.raises(LLMError):
         AnthropicProvider(client=client).complete("s", "p")
+
+
+def test_cross_encoder_batches_by_length_but_returns_input_order():
+    from raglab.rerankers import CrossEncoderReranker
+
+    class StubModel:
+        def __init__(self):
+            self.seen = []
+
+        def rerank(self, query, docs, batch_size=64):
+            self.seen = list(docs)
+            return [float(len(d)) for d in docs]  # score = clipped length
+
+    reranker = CrossEncoderReranker("stub", max_words=3)
+    reranker._model = StubModel()
+    passages = ["a b c d e f", "x", "p q"]
+    scores = reranker.score("q", passages)
+    assert reranker._model.seen == ["x", "p q", "a b c"]  # sorted by length, clipped to 3 words
+    assert scores == [5.0, 1.0, 3.0]  # mapped back to input order

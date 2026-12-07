@@ -47,10 +47,26 @@ class LexicalReranker:
 
 
 class CrossEncoderReranker:
-    def __init__(self, model_name: str, batch_size: int = 32, cache_dir: Path | None = None):
+    """Scores passages in length-sorted batches.
+
+    A batch is padded to its longest member, so one long passage in a batch of
+    short ones multiplies the cost. Sorting by length first, then restoring
+    the input order, removes most of that padding. Passages are capped at
+    ``max_words``: MS MARCO cross-encoders are trained on short passages and
+    truncate at 512 tokens anyway.
+    """
+
+    def __init__(
+        self,
+        model_name: str,
+        batch_size: int = 16,
+        max_words: int = 256,
+        cache_dir: Path | None = None,
+    ):
         self.model_name = model_name
         self.name = f"cross-encoder:{model_name}"
         self.batch_size = batch_size
+        self.max_words = max_words
         self._cache_dir = cache_dir or get_settings().model_cache_dir
         self._model = None
 
@@ -68,7 +84,15 @@ class CrossEncoderReranker:
     def score(self, query: str, passages: list[str]) -> list[float]:
         if not passages:
             return []
-        return [float(s) for s in self.model.rerank(query, passages, batch_size=self.batch_size)]
+        clipped = [" ".join(p.split()[: self.max_words]) for p in passages]
+        order = sorted(range(len(clipped)), key=lambda i: len(clipped[i]))
+        sorted_scores = self.model.rerank(
+            query, [clipped[i] for i in order], batch_size=self.batch_size
+        )
+        scores = [0.0] * len(clipped)
+        for i, s in zip(order, sorted_scores, strict=True):
+            scores[i] = float(s)
+        return scores
 
 
 RERANK_SYSTEM = (
