@@ -54,7 +54,7 @@ All numbers below come from runs in this repo. The full output is in [`results/`
 
 ### BEIR SciFact
 
-SCIFACT_PLACEHOLDER
+_The SciFact run (5,183 abstracts, 300 queries) is in progress; results will be added here._
 
 ### Bundled sample corpus (smoke test)
 
