@@ -1,0 +1,130 @@
+import json
+from types import SimpleNamespace
+
+import pytest
+
+from raglab.embeddings import HashingEmbedder
+from raglab.generation import RAGPipeline, build_prompt, generate_answer
+from raglab.llm import AnthropicProvider, FakeProvider, LLMError, get_provider
+from raglab.rerankers import LLMReranker, get_reranker
+from raglab.retriever import RetrievalConfig, Retriever
+from raglab.types import Chunk, Hit
+
+
+def hit(doc_id: str, text: str) -> Hit:
+    return Hit(doc_id=doc_id, chunk=Chunk(f"{doc_id}#0", doc_id, text), score=1.0)
+
+
+def test_fake_answer_cites_first_passage():
+    hits = [hit("a", "E21 means the motor is too hot. Let it cool."), hit("b", "Unrelated.")]
+    answer = generate_answer("What is E21?", hits, FakeProvider())
+    assert answer.text == "E21 means the motor is too hot. [1]"
+    assert answer.cited == [1]
+    assert answer.cited_sources[0].doc_id == "a"
+
+
+def test_citations_outside_range_are_ignored():
+    provider = FakeProvider(responder=lambda s, p: "Yes [2] and [7] and [2] again [1].")
+    answer = generate_answer("q", [hit("a", "x"), hit("b", "y")], provider)
+    assert answer.cited == [2, 1]
+
+
+def test_prompt_numbers_passages_and_flattens_whitespace():
+    prompt = build_prompt("Why?", [hit("a", "line one\n\nline two")])
+    assert "Question: Why?" in prompt
+    assert "[1] line one line two" in prompt
+
+
+def test_llm_reranker_uses_model_order_and_keeps_missing_passages():
+    provider = FakeProvider(responder=lambda s, p: json.dumps({"ranking": [3, 1, 3, 99]}))
+    scores = LLMReranker(provider).score("q", ["p1", "p2", "p3", "p4"])
+    order = sorted(range(4), key=lambda i: -scores[i])
+    assert order == [2, 0, 1, 3]  # model order first, then the rest in input order
+
+
+def test_fake_llm_reranker_ranks_by_overlap():
+    reranker = LLMReranker(FakeProvider())
+    scores = reranker.score("motor overheating", ["battery care", "the motor is overheating"])
+    assert scores[1] > scores[0]
+
+
+def test_get_provider_and_reranker_names():
+    assert get_provider("fake").name == "fake"
+    assert get_reranker("llm").name == "llm:fake"
+    assert get_reranker("none") is None
+    with pytest.raises(ValueError):
+        get_provider("nope")
+    with pytest.raises(ValueError):
+        get_reranker("nope")
+
+
+def test_pipeline_end_to_end_with_fakes(sample):
+    retriever = Retriever(
+        sample.documents,
+        RetrievalConfig(mode="hybrid", embedding_model="hashing", reranker="lexical"),
+        embedder=HashingEmbedder(),
+        cache_embeddings=False,
+    )
+    pipeline = RAGPipeline(sample.documents, provider=FakeProvider(), retriever=retriever)
+    answer, result = pipeline.ask("What does error E33 mean?", k=3)
+    assert result.hits[0].doc_id == "d05"
+    assert answer.cited == [1]
+
+
+# --- Anthropic provider request shape (stub client, no network) -------------
+
+
+class StubMessages:
+    def __init__(self, response):
+        self.response = response
+        self.kwargs = None
+
+    def create(self, **kwargs):
+        self.kwargs = kwargs
+        return self.response
+
+
+def stub_client(text="ok", stop_reason="end_turn"):
+    response = SimpleNamespace(
+        content=[
+            SimpleNamespace(type="thinking", thinking=""),
+            SimpleNamespace(type="text", text=text),
+        ],
+        stop_reason=stop_reason,
+        stop_details=SimpleNamespace(category="cyber") if stop_reason == "refusal" else None,
+    )
+    plain, beta = StubMessages(response), StubMessages(response)
+    return SimpleNamespace(messages=plain, beta=SimpleNamespace(messages=beta)), plain, beta
+
+
+def test_anthropic_request_uses_fallbacks_effort_and_default_model():
+    client, plain, beta = stub_client("Answer [1]")
+    provider = AnthropicProvider(client=client)
+    assert provider.complete("sys", "prompt") == "Answer [1]"
+    sent = beta.kwargs
+    assert plain.kwargs is None
+    assert sent["model"] == "claude-opus-5-5"
+    assert sent["fallbacks"] == "default"
+    assert sent["betas"] == ["server-side-fallback-2026-07-01"]
+    assert sent["output_config"] == {"effort": "medium"}
+    assert "temperature" not in sent and "thinking" not in sent
+
+
+def test_anthropic_json_uses_structured_output_without_fallbacks():
+    client, plain, beta = stub_client('{"ranking": [2, 1]}')
+    provider = AnthropicProvider(client=client, fallbacks=False, model="claude-sonnet-5-5")
+    out = provider.complete_json("sys", "prompt", {"type": "object"})
+    assert out == {"ranking": [2, 1]}
+    assert beta.kwargs is None
+    assert plain.kwargs["model"] == "claude-sonnet-5-5"
+    assert plain.kwargs["output_config"]["format"] == {
+        "type": "json_schema",
+        "schema": {"type": "object"},
+    }
+
+
+@pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
+def test_anthropic_bad_stop_reasons_raise(stop_reason):
+    client, _, _ = stub_client(stop_reason=stop_reason)
+    with pytest.raises(LLMError):
+        AnthropicProvider(client=client).complete("s", "p")
