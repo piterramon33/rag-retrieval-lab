@@ -57,6 +57,7 @@ def search(
     """Show the ranked documents and every stage's score for one query."""
     dataset = load_dataset(data)
     retriever = Retriever(dataset.documents, _config(mode, reranker, embedding_model, chunk_size))
+    retriever.warm_up()  # model loading stays out of the latency shown
     result = retriever.search(query, k=k)
     table = Table(title=f"{retriever.config.describe()}  ({result.timings_ms['total']:.0f} ms)")
     table.add_column("#", justify="right")

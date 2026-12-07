@@ -85,3 +85,23 @@ def test_config_validation():
     with pytest.raises(ValueError):
         RetrievalConfig(chunk_size=10, chunk_overlap=10)
     assert "rerank" in RetrievalConfig(reranker="cross-encoder").describe()
+
+
+def test_warm_up_loads_models_before_search(tiny_docs):
+    calls = []
+
+    class Recording:
+        name = "recording"
+
+        def score(self, query, passages):
+            calls.append(query)
+            return [0.0] * len(passages)
+
+    retriever = Retriever(
+        tiny_docs,
+        RetrievalConfig(mode="dense", embedding_model="hashing"),
+        reranker=Recording(),
+        cache_embeddings=False,
+    )
+    retriever.warm_up()
+    assert calls == ["warm-up"]

@@ -168,7 +168,7 @@ Copy `.env.example` to `.env` to set them.
 ## Tests
 
 ```bash
-uv run pytest          # 49 tests, offline
+uv run pytest          # 50 tests, offline
 uv run ruff check . && uv run ruff format --check .
 ```
 

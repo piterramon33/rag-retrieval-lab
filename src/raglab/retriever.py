@@ -176,6 +176,13 @@ class Retriever:
         timings["rerank"] = _ms(start)
         return head + tail
 
+    def warm_up(self) -> None:
+        """Load lazily initialised models now, so the first search's timings are search only."""
+        if self.embedder is not None:
+            self.embedder.embed_queries(["warm-up"])
+        if self.reranker is not None and not getattr(self.reranker, "name", "").startswith("llm"):
+            self.reranker.score("warm-up", ["warm-up"])
+
     def search(self, query: str, k: int | None = None) -> SearchResult:
         timings: dict[str, float] = {}
         start = time.perf_counter()
