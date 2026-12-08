@@ -143,6 +143,8 @@ def run_experiment(
         retriever = Retriever(dataset.documents, retrieval, embedder=embedder, reranker=reranker)
         build_s = time.perf_counter() - start
         retriever.search(queries[0][1])  # warm-up: model load stays out of latency numbers
+        if progress:
+            progress(spec.name, 0, len(queries))  # models loaded, scoring starts
 
         scores: dict[str, list[float]] = {}
         timings: dict[str, list[float]] = {}

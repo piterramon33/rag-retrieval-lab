@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import json
+import time
+from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Annotated
 
@@ -99,16 +102,79 @@ def ask(
         console.print(f"[{n}] {hit.doc_id} {mark}: {hit.chunk.text[:160]}")
 
 
+def _duration(seconds: float) -> str:
+    seconds = round(seconds)
+    if seconds < 60:
+        return f"{seconds}s"
+    if seconds < 3600:
+        return f"{seconds // 60}m{seconds % 60:02d}s"
+    return f"{seconds // 3600}h{seconds % 3600 // 60:02d}m"
+
+
+class ProgressLog:
+    """Plain progress lines for when output goes to a file instead of a terminal.
+
+    One line when a run starts scoring, then one every ``every`` queries and at
+    the end, with elapsed time, remaining time and the expected finish time. The
+    clock starts once models are loaded, so the estimate is about scoring only.
+    """
+
+    def __init__(
+        self,
+        write: Callable[[str], None],
+        every: int = 10,
+        clock: Callable[[], float] = time.monotonic,
+    ) -> None:
+        self.write = write
+        self.every = max(every, 1)
+        self.clock = clock
+        self._started: dict[str, float] = {}
+
+    def __call__(self, run: str, done: int, total: int) -> None:
+        now = self.clock()
+        if done == 0:
+            self._started[run] = now
+            self.write(f"{run}: scoring {total} queries")
+            return
+        started = self._started.setdefault(run, now)
+        if done % self.every and done != total:
+            return
+        elapsed = now - started
+        line = f"{run}: {done}/{total} queries  elapsed {_duration(elapsed)}"
+        if done < total:
+            remaining = elapsed / done * (total - done)
+            finish = datetime.now() + timedelta(seconds=remaining)
+            line += f"  eta {_duration(remaining)} (~{finish:%H:%M})"
+        else:
+            per_query = elapsed / total
+            line += (
+                f"  ({per_query:.2f} s/query)"
+                if per_query >= 1
+                else f"  ({per_query * 1000:.1f} ms/query)"
+            )
+        self.write(line)
+
+
 @app.command("eval")
 def eval_cmd(
     config: Annotated[Path, typer.Argument(help="experiment YAML")],
     out: Annotated[Path, typer.Option(help="results directory")] = Path("results"),
     max_queries: Annotated[int | None, typer.Option(help="score only the first N queries")] = None,
+    log_every: Annotated[
+        int, typer.Option(help="when output is not a terminal, log a line every N queries")
+    ] = 10,
 ) -> None:
     """Run every setup in an experiment file and write results/<name>.{json,md}."""
     cfg = ExperimentConfig.from_yaml(config)
     if max_queries:
         cfg.max_queries = max_queries
+    if not console.is_terminal:
+        # A progress bar redrawn in place is unreadable in a log file; write lines instead.
+        result = run_experiment(cfg, progress=ProgressLog(typer.echo, every=log_every))
+        json_path, md_path = write_results(result, out)
+        typer.echo(render_markdown(result))
+        typer.echo(f"\nWrote {json_path} and {md_path}")
+        return
     with Progress(
         TextColumn("{task.description:<24}"),
         BarColumn(),

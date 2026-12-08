@@ -5,7 +5,7 @@ import pytest
 from pydantic import ValidationError
 from typer.testing import CliRunner
 
-from raglab.cli import app
+from raglab.cli import ProgressLog, app
 from raglab.experiment import ExperimentConfig, render_markdown, run_experiment, write_results
 
 SAMPLE = str(Path(__file__).resolve().parents[1] / "data" / "sample")
@@ -120,3 +120,27 @@ def test_cli_eval(config_file, tmp_path):
     assert result.exit_code == 0, result.output
     data = json.loads((out / "fake-grid.json").read_text())
     assert data["dataset"]["queries_scored"] == 5
+
+
+def test_cli_eval_logs_progress_lines_when_not_a_terminal(config_file, tmp_path):
+    args = ["eval", str(config_file), "--out", str(tmp_path), "--max-queries", "5"]
+    result = runner.invoke(app, [*args, "--log-every", "2"])
+    assert result.exit_code == 0, result.output
+    lines = result.output.splitlines()
+    dense = [line for line in lines if line.startswith("dense:")]
+    assert dense[0] == "dense: scoring 5 queries"
+    assert [line.split()[1] for line in dense[1:]] == ["2/5", "4/5", "5/5"]
+    assert "eta" in dense[1] and "s/query" in dense[-1]
+
+
+def test_progress_log_estimates_remaining_time():
+    lines: list[str] = []
+    now = [100.0]
+    log = ProgressLog(lines.append, every=10, clock=lambda: now[0])
+    log("rerank", 0, 300)
+    for done in range(1, 31):
+        now[0] += 40.0  # 40 s per query
+        log("rerank", done, 300)
+    assert lines[0] == "rerank: scoring 300 queries"
+    assert len(lines) == 4  # start + 10, 20, 30
+    assert lines[-1].startswith("rerank: 30/300 queries  elapsed 20m00s  eta 3h00m (~")

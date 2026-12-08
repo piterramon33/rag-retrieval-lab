@@ -112,6 +112,8 @@ uv run raglab eval configs/scifact.yaml   # downloads BEIR SciFact; ~1 h on a la
 
 Each run writes `results/<name>.json` (every metric, per-query scores, latencies) and `results/<name>.md` (the tables).
 
+In a terminal `eval` shows a progress bar. With output sent to a file (`raglab eval configs/scifact.yaml > run.log`) it writes a line every 10 queries instead, with elapsed time, time remaining and the expected finish time; `--log-every N` changes the interval.
+
 Ask a question with Claude (`ant auth login`, or set `ANTHROPIC_API_KEY`), or offline with the fake provider:
 
 ```bash
@@ -168,7 +170,7 @@ Copy `.env.example` to `.env` to set them.
 ## Tests
 
 ```bash
-uv run pytest          # 50 tests, offline
+uv run pytest          # 52 tests, offline
 uv run ruff check . && uv run ruff format --check .
 ```
 
