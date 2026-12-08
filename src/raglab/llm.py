@@ -47,6 +47,14 @@ class AnthropicProvider:
         self.model = model or DEFAULT_ANTHROPIC_MODEL
         self.effort = effort
         self.fallbacks = fallbacks
+        # Running token totals across calls, so experiments can report what they cost.
+        self.usage: dict[str, int] = {
+            "requests": 0,
+            "input_tokens": 0,
+            "output_tokens": 0,
+            "cache_read_input_tokens": 0,
+            "cache_creation_input_tokens": 0,
+        }
         if client is None:
             import anthropic  # imported lazily: the SDK is slow to import and unused offline
 
@@ -67,6 +75,7 @@ class AnthropicProvider:
             )
         else:
             response = self.client.messages.create(**kwargs)
+        self._count(getattr(response, "usage", None))
         if response.stop_reason == "refusal":
             details = getattr(response, "stop_details", None)
             category = getattr(details, "category", None) if details else None
@@ -74,6 +83,14 @@ class AnthropicProvider:
         if response.stop_reason == "max_tokens":
             raise LLMError("the response hit max_tokens before finishing")
         return response
+
+    def _count(self, usage: Any) -> None:
+        self.usage["requests"] += 1
+        if usage is None:
+            return
+        for field in self.usage:
+            if field != "requests":
+                self.usage[field] += int(getattr(usage, field, 0) or 0)
 
     @staticmethod
     def _text(response: Any) -> str:

@@ -147,3 +147,37 @@ def test_cross_encoder_batches_by_length_but_returns_input_order():
     scores = reranker.score("q", passages)
     assert reranker._model.seen == ["x", "p q", "a b c"]  # sorted by length, clipped to 3 words
     assert scores == [5.0, 1.0, 3.0]  # mapped back to input order
+
+
+def test_anthropic_provider_totals_token_usage():
+    client, _, beta = stub_client('{"ranking": [1]}')
+    beta.response.usage = SimpleNamespace(
+        input_tokens=1200, output_tokens=80, cache_read_input_tokens=None
+    )
+    provider = AnthropicProvider(client=client)
+    provider.complete_json("s", "p", {"type": "object"})
+    provider.complete_json("s", "p", {"type": "object"})
+    assert provider.usage["requests"] == 2
+    assert provider.usage["input_tokens"] == 2400
+    assert provider.usage["output_tokens"] == 160
+    assert provider.usage["cache_read_input_tokens"] == 0
+
+
+def test_llm_reranker_keeps_first_stage_order_when_a_call_fails():
+    class Refusing:
+        name = "refusing"
+
+        def complete_json(self, system, prompt, schema, max_tokens=4096):
+            raise LLMError("the model declined the request (category: None)")
+
+    reranker = LLMReranker(Refusing())
+    assert reranker.score("q", ["a", "b", "c"]) == [3.0, 2.0, 1.0]
+    assert reranker.stats() == {"calls": 1, "failures": 1}
+
+
+def test_llm_reranker_stats_include_provider_usage():
+    client, _, _ = stub_client('{"ranking": [2, 1]}')
+    reranker = LLMReranker(AnthropicProvider(client=client))
+    assert reranker.score("q", ["a", "b"]) == [1.0, 2.0]
+    stats = reranker.stats()
+    assert stats["calls"] == 1 and stats["failures"] == 0 and stats["requests"] == 1

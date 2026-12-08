@@ -174,6 +174,9 @@ def run_experiment(
                 "n_chunks": len(retriever.chunks),
             }
         )
+        if hasattr(reranker, "stats"):
+            # LLM rerankers: calls, failed calls (first-stage order kept) and token usage.
+            runs_out[-1]["reranker_stats"] = reranker.stats()
 
     base = per_query[config.baseline_name]
     for run in runs_out:

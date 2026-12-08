@@ -13,9 +13,9 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
-from typing import Protocol, runtime_checkable
+from typing import Any, Protocol, runtime_checkable
 
-from raglab.llm import LLMProvider, get_provider
+from raglab.llm import LLMError, LLMProvider, get_provider
 from raglab.settings import get_settings
 
 _WORD = re.compile(r"[a-z0-9]+")
@@ -115,10 +115,16 @@ class LLMReranker:
     ones, so a short or malformed answer degrades to the input ranking.
     """
 
-    def __init__(self, provider: LLMProvider, max_words: int = 160) -> None:
+    def __init__(
+        self, provider: LLMProvider, max_words: int = 160, max_tokens: int = 16000
+    ) -> None:
         self.provider = provider
         self.max_words = max_words
+        # Room for adaptive thinking as well as the JSON; a cut-off answer is a failed call.
+        self.max_tokens = max_tokens
         self.name = f"llm:{provider.name}"
+        self.calls = 0
+        self.failures: list[str] = []
 
     def build_prompt(self, query: str, passages: list[str]) -> str:
         lines = [f"Question: {query}", "", "Passages:"]
@@ -136,9 +142,19 @@ class LLMReranker:
     def score(self, query: str, passages: list[str]) -> list[float]:
         if not passages:
             return []
-        result = self.provider.complete_json(
-            RERANK_SYSTEM, self.build_prompt(query, passages), RANKING_SCHEMA, max_tokens=2048
-        )
+        self.calls += 1
+        try:
+            result = self.provider.complete_json(
+                RERANK_SYSTEM,
+                self.build_prompt(query, passages),
+                RANKING_SCHEMA,
+                max_tokens=self.max_tokens,
+            )
+        except (LLMError, ValueError) as exc:
+            # One refusal or malformed answer must not end a long evaluation: keep the
+            # first-stage order for this query and record the failure for the results.
+            self.failures.append(str(exc))
+            result = {}
         order: list[int] = []
         for n in result.get("ranking", []):
             if isinstance(n, int) and 1 <= n <= len(passages) and (n - 1) not in order:
@@ -149,6 +165,12 @@ class LLMReranker:
         for rank, idx in enumerate(order):
             scores[idx] = float(n_total - rank)
         return scores
+
+    def stats(self) -> dict[str, Any]:
+        """Calls, failures and token usage so far (usage only if the provider tracks it)."""
+        out: dict[str, Any] = {"calls": self.calls, "failures": len(self.failures)}
+        out.update(getattr(self.provider, "usage", {}))
+        return out
 
 
 def get_reranker(name: str) -> Reranker | None:
