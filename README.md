@@ -54,26 +54,29 @@ All numbers below come from runs in this repo. The full output is in [`results/`
 
 ### BEIR SciFact
 
-`uv run raglab eval configs/scifact.yaml`: 5,183 scientific abstracts, 300 test claims with expert relevance labels. All settings were fixed before the run; nothing was tuned on these queries. Full output: [`results/scifact.md`](results/scifact.md), [`results/scifact.json`](results/scifact.json). The bge-reranker row is a follow-up run, `uv run raglab eval configs/scifact-bge-reranker.yaml`, with the same first stage and depth ([`results/scifact-bge-reranker.md`](results/scifact-bge-reranker.md)).
+`uv run raglab eval configs/scifact.yaml`: 5,183 scientific abstracts, 300 test claims with expert relevance labels. All settings were fixed before the run; nothing was tuned on these queries. Full output: [`results/scifact.md`](results/scifact.md), [`results/scifact.json`](results/scifact.json). The bge-reranker row is a follow-up run, `uv run raglab eval configs/scifact-bge-reranker.yaml`, with the same first stage and depth ([`results/scifact-bge-reranker.md`](results/scifact-bge-reranker.md)). So is the Claude row, `uv run raglab eval configs/scifact-llm-reranker.yaml` ([`results/scifact-llm-reranker.md`](results/scifact-llm-reranker.md)).
 
 | Run | nDCG@10 | Recall@10 | Recall@100 | MRR@10 | Δ nDCG@10 vs dense [95% CI] | p | W/L | p50 latency |
 |---|---:|---:|---:|---:|---|---:|---|---:|
 | BM25 | 0.668 | 0.785 | 0.886 | 0.638 | −0.052 [−0.090, −0.014] | **0.009** | 53/81 | 3 ms |
 | Dense (bge-small) | 0.720 | 0.845 | 0.953 | 0.685 | baseline | | | 23 ms |
 | Hybrid, RRF | 0.711 | 0.832 | 0.968 | 0.678 | −0.009 [−0.037, +0.017] | 0.49 | 53/46 | 25 ms |
-| **Hybrid, weighted (α = 0.5)** | **0.736** | **0.873** | **0.972** | **0.700** | +0.016 [−0.008, +0.040] | 0.20 | 57/47 | 29 ms |
+| Hybrid, weighted (α = 0.5) | 0.736 | **0.873** | **0.972** | 0.700 | +0.016 [−0.008, +0.040] | 0.20 | 57/47 | 29 ms |
 | Dense + MiniLM cross-encoder@20 | 0.699 | 0.829 | 0.953 | 0.664 | −0.021 [−0.048, +0.006] | 0.11 | 44/59 | 3.4 s |
 | Dense + bge-reranker-base@20 | 0.712 | 0.843 | 0.953 | 0.676 | −0.009 [−0.034, +0.016] | 0.50 | 52/57 | 17 s |
+| **Dense + Claude Opus 5.5 listwise@20** | **0.795** | 0.872 | 0.953 | **0.773** | +0.074 [+0.050, +0.100] | **0.0001** | 76/20 | 2.6 s |
 
 What the numbers support:
 
 - **The baselines line up with published figures.** BM25 at 0.668 and bge-small at 0.720 are close to what BEIR and the MTEB leaderboard report for SciFact. That is a useful check that chunking, deduplication and the metric code are right.
-- **Dense beats BM25, and that is the only significant difference.** Dense retrieval wins on nDCG@10 (p = 0.009) and finds more of the relevant abstracts in the top 100 (0.953 vs 0.886).
-- **Weighted hybrid is the best setup, but not significantly.** It leads on every metric, by +0.016 nDCG@10 and +0.028 recall@10, yet the confidence interval still includes zero. RRF, the usual default, does slightly worse than dense alone. How the two scores are combined matters more than whether you combine them.
+- **Dense beats BM25 among the local setups.** Dense retrieval wins on nDCG@10 (p = 0.009) and finds more of the relevant abstracts in the top 100 (0.953 vs 0.886).
+- **Weighted hybrid is the best local setup, but not significantly.** It leads the local setups on every metric, by +0.016 nDCG@10 and +0.028 recall@10, yet the confidence interval still includes zero. RRF, the usual default, does slightly worse than dense alone. How the two scores are combined matters more than whether you combine them.
 - **Neither cross-encoder beat dense retrieval alone.** `ms-marco-MiniLM-L-6-v2` made rankings worse, losing on 59 queries and winning on 44. It is trained on web search queries; SciFact pairs scientific claims with abstracts, and the dense model already ranks them better than this small reranker does.
-- **A much larger reranker closed most of the gap, but not all of it.** `BAAI/bge-reranker-base` (a 1.1 GB model) scored 0.712, +0.013 above MiniLM on the same 300 queries (95% CI −0.008 to +0.034, p = 0.25, better on 55 queries and worse on 41), and still 0.009 below dense alone (p = 0.50). It costs about 17 s per query on this CPU (p95 43 s), five times MiniLM's 3.3 s. The lesson is to measure a reranker on your own data before adding it: on this corpus neither one pays for its latency. A domain-matched model, or the `llm` reranker in the same YAML, are the next things to try.
+- **A much larger reranker closed most of the gap, but not all of it.** `BAAI/bge-reranker-base` (a 1.1 GB model) scored 0.712, +0.013 above MiniLM on the same 300 queries (95% CI −0.008 to +0.034, p = 0.25, better on 55 queries and worse on 41), and still 0.009 below dense alone (p = 0.50). It costs about 17 s per query on this CPU (p95 43 s), five times MiniLM's 3.3 s. The lesson is to measure a reranker on your own data before adding it: on this corpus neither one pays for its latency.
+- **Listwise reranking with Claude is the only reranker that helps, and by a wide margin.** Claude Opus 5.5 (medium effort) reorders the same 20 dense candidates in one request per query and lifts nDCG@10 from 0.720 to 0.795: +0.074 (95% CI +0.050 to +0.100, p < 0.001), better on 76 queries and worse on 20. On the same queries it beats MiniLM by +0.096 (84/16) and bge-reranker-base by +0.083 (82/19), both p < 0.001, and it clears the best local setup, weighted hybrid, by 0.059. Most of the gain is in ordering: MRR@10 rises by +0.089 and recall@10 by only +0.027. Recall@100 cannot change, since only the top 20 are reordered; a better first stage, such as weighted hybrid, is the way to lift that ceiling.
+- **What it costs.** 301 requests (300 queries plus a warm-up), none failed. They used 2.46 M input tokens (about 8,200 per query, the 20 passages clipped to 160 words each) and 13.5 k output tokens, about $10.10 at list prices, or $0.034 per query. Latency is 2.6 s at p50 and 5.0 s at p95, mostly network and model time, and faster than bge-reranker-base running on this laptop's CPU. SciFact is a public dataset, so the model may have seen it during training; treat the size of the gain as an upper bound until it is repeated on your own data.
 
-Run time on the laptop: about 60 minutes to embed the corpus the first time (cached afterwards), then 19 minutes for all five runs, 17 of them in the cross-encoder. The bge-reranker run took 1 h 48 min.
+Run time on the laptop: about 60 minutes to embed the corpus the first time (cached afterwards), then 19 minutes for all five runs, 17 of them in the cross-encoder. The bge-reranker run took 1 h 48 min, and the Claude run 15 minutes.
 
 ### Bundled sample corpus (smoke test)
 
@@ -172,7 +175,7 @@ Copy `.env.example` to `.env` to set them.
 ## Tests
 
 ```bash
-uv run pytest          # 52 tests, offline
+uv run pytest          # 55 tests, offline
 uv run ruff check . && uv run ruff format --check .
 ```
 
@@ -180,7 +183,7 @@ The tests check the metrics against hand-computed cases (graded nDCG, a query wi
 
 ## Notes and limits
 
-- The Claude code paths (answer generation, the `llm` reranker) are covered by tests through a stub client only. The benchmarks above use local models and make no API calls.
+- The tests reach Claude only through a stub client. The Claude SciFact row is the one benchmark that calls the API: it needs credentials and costs about $10 per full run. A reranker call that fails (a refusal or malformed JSON) keeps the dense order for that query and is counted in the results (`reranker_stats`).
 - Latency was measured on a laptop CPU with other work running. Read it as an order of magnitude.
 - Exact search is O(N) per query. Beyond a few hundred thousand chunks, put an ANN index behind the same `search` method.
 
