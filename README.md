@@ -54,7 +54,7 @@ All numbers below come from runs in this repo. The full output is in [`results/`
 
 ### BEIR SciFact
 
-`uv run raglab eval configs/scifact.yaml`: 5,183 scientific abstracts, 300 test claims with expert relevance labels. All settings were fixed before the run; nothing was tuned on these queries. Full output: [`results/scifact.md`](results/scifact.md), [`results/scifact.json`](results/scifact.json).
+`uv run raglab eval configs/scifact.yaml`: 5,183 scientific abstracts, 300 test claims with expert relevance labels. All settings were fixed before the run; nothing was tuned on these queries. Full output: [`results/scifact.md`](results/scifact.md), [`results/scifact.json`](results/scifact.json). The bge-reranker row is a follow-up run, `uv run raglab eval configs/scifact-bge-reranker.yaml`, with the same first stage and depth ([`results/scifact-bge-reranker.md`](results/scifact-bge-reranker.md)).
 
 | Run | nDCG@10 | Recall@10 | Recall@100 | MRR@10 | Δ nDCG@10 vs dense [95% CI] | p | W/L | p50 latency |
 |---|---:|---:|---:|---:|---|---:|---|---:|
@@ -62,16 +62,18 @@ All numbers below come from runs in this repo. The full output is in [`results/`
 | Dense (bge-small) | 0.720 | 0.845 | 0.953 | 0.685 | baseline | | | 23 ms |
 | Hybrid, RRF | 0.711 | 0.832 | 0.968 | 0.678 | −0.009 [−0.037, +0.017] | 0.49 | 53/46 | 25 ms |
 | **Hybrid, weighted (α = 0.5)** | **0.736** | **0.873** | **0.972** | **0.700** | +0.016 [−0.008, +0.040] | 0.20 | 57/47 | 29 ms |
-| Dense + cross-encoder@20 | 0.699 | 0.829 | 0.953 | 0.664 | −0.021 [−0.048, +0.006] | 0.11 | 44/59 | 3.4 s |
+| Dense + MiniLM cross-encoder@20 | 0.699 | 0.829 | 0.953 | 0.664 | −0.021 [−0.048, +0.006] | 0.11 | 44/59 | 3.4 s |
+| Dense + bge-reranker-base@20 | 0.712 | 0.843 | 0.953 | 0.676 | −0.009 [−0.034, +0.016] | 0.50 | 52/57 | 17 s |
 
 What the numbers support:
 
 - **The baselines line up with published figures.** BM25 at 0.668 and bge-small at 0.720 are close to what BEIR and the MTEB leaderboard report for SciFact. That is a useful check that chunking, deduplication and the metric code are right.
 - **Dense beats BM25, and that is the only significant difference.** Dense retrieval wins on nDCG@10 (p = 0.009) and finds more of the relevant abstracts in the top 100 (0.953 vs 0.886).
 - **Weighted hybrid is the best setup, but not significantly.** It leads on every metric, by +0.016 nDCG@10 and +0.028 recall@10, yet the confidence interval still includes zero. RRF, the usual default, does slightly worse than dense alone. How the two scores are combined matters more than whether you combine them.
-- **The cross-encoder made rankings worse here,** losing on 59 queries and winning on 44. `ms-marco-MiniLM-L-6-v2` is trained on web search queries; SciFact pairs scientific claims with abstracts, and the dense model already ranks them better than this small reranker does. It also adds about 3.3 s per query on this CPU. The lesson is to measure a reranker on your own data before adding it: it is not a free improvement. Try a larger or domain-matched model (`BAAI/bge-reranker-base` is supported) or the `llm` reranker in the same YAML.
+- **Neither cross-encoder beat dense retrieval alone.** `ms-marco-MiniLM-L-6-v2` made rankings worse, losing on 59 queries and winning on 44. It is trained on web search queries; SciFact pairs scientific claims with abstracts, and the dense model already ranks them better than this small reranker does.
+- **A much larger reranker closed most of the gap, but not all of it.** `BAAI/bge-reranker-base` (a 1.1 GB model) scored 0.712, +0.013 above MiniLM on the same 300 queries (95% CI −0.008 to +0.034, p = 0.25, better on 55 queries and worse on 41), and still 0.009 below dense alone (p = 0.50). It costs about 17 s per query on this CPU (p95 43 s), five times MiniLM's 3.3 s. The lesson is to measure a reranker on your own data before adding it: on this corpus neither one pays for its latency. A domain-matched model, or the `llm` reranker in the same YAML, are the next things to try.
 
-Run time on the laptop: about 60 minutes to embed the corpus the first time (cached afterwards), then 19 minutes for all five runs, 17 of them in the cross-encoder.
+Run time on the laptop: about 60 minutes to embed the corpus the first time (cached afterwards), then 19 minutes for all five runs, 17 of them in the cross-encoder. The bge-reranker run took 1 h 48 min.
 
 ### Bundled sample corpus (smoke test)
 
