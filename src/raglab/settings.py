@@ -25,6 +25,7 @@ class Settings:
     llm_model: str
     llm_effort: str
     anthropic_fallbacks: bool
+    llm_cache: bool
     embedding_model: str
     reranker_model: str
     cache_dir: Path
@@ -37,6 +38,10 @@ class Settings:
     def embedding_cache_dir(self) -> Path:
         return self.cache_dir / "embeddings"
 
+    @property
+    def llm_cache_dir(self) -> Path:
+        return self.cache_dir / "llm"
+
 
 def get_settings() -> Settings:
     _load_dotenv()
@@ -47,6 +52,7 @@ def get_settings() -> Settings:
         llm_effort=os.environ.get("LLM_EFFORT", "medium").strip().lower(),
         anthropic_fallbacks=os.environ.get("ANTHROPIC_FALLBACKS", "default").strip().lower()
         != "off",
+        llm_cache=os.environ.get("LLM_CACHE", "on").strip().lower() != "off",
         embedding_model=os.environ.get("EMBEDDING_MODEL", "BAAI/bge-small-en-v1.5").strip(),
         reranker_model=os.environ.get("RERANKER_MODEL", "Xenova/ms-marco-MiniLM-L-6-v2").strip(),
         cache_dir=Path(cache).expanduser(),

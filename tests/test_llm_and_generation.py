@@ -5,7 +5,7 @@ import pytest
 
 from raglab.embeddings import HashingEmbedder
 from raglab.generation import RAGPipeline, build_prompt, generate_answer
-from raglab.llm import AnthropicProvider, FakeProvider, LLMError, get_provider
+from raglab.llm import AnthropicProvider, CachedProvider, FakeProvider, LLMError, get_provider
 from raglab.rerankers import LLMReranker, get_reranker
 from raglab.retriever import RetrievalConfig, Retriever
 from raglab.types import Chunk, Hit
@@ -181,3 +181,81 @@ def test_llm_reranker_stats_include_provider_usage():
     assert reranker.score("q", ["a", "b"]) == [1.0, 2.0]
     stats = reranker.stats()
     assert stats["calls"] == 1 and stats["failures"] == 0 and stats["requests"] == 1
+
+
+# --- Response cache -----------------------------------------------------------
+
+
+class CountingProvider:
+    """Answers with a fixed ranking and counts the calls that reach it."""
+
+    name = "counting"
+
+    def __init__(self, model="m1", effort="medium", fail_first=0):
+        self.model, self.effort = model, effort
+        self.calls = 0
+        self.fail_first = fail_first
+
+    def complete(self, system, prompt, max_tokens=4096):
+        self.calls += 1
+        return f"answer to {prompt}"
+
+    def complete_json(self, system, prompt, schema, max_tokens=4096):
+        self.calls += 1
+        if self.calls <= self.fail_first:
+            raise LLMError("transient")
+        return {"ranking": [2, 1]}
+
+
+def test_cache_answers_a_rerun_without_calling_the_model(tmp_path):
+    inner = CountingProvider()
+    first = LLMReranker(CachedProvider(inner, tmp_path))
+    assert first.score("q", ["a", "b"]) == [1.0, 2.0]
+    # A new process after a crash: same requests, same directory.
+    rerun = LLMReranker(CachedProvider(inner, tmp_path))
+    assert rerun.score("q", ["a", "b"]) == [1.0, 2.0]
+    assert rerun.score("other q", ["a", "b"]) == [1.0, 2.0]
+    assert inner.calls == 2  # only the new query reached the model
+    stats = rerun.stats()
+    assert stats["calls"] == 2 and stats["cached_responses"] == 1
+
+
+def test_cache_key_covers_model_effort_and_kind(tmp_path):
+    a, b, c = CountingProvider("m1"), CountingProvider("m2"), CountingProvider("m1", "high")
+    for provider in (a, b, c):
+        CachedProvider(provider, tmp_path).complete_json("s", "p", {"type": "object"})
+    assert (a.calls, b.calls, c.calls) == (1, 1, 1)
+    cached = CachedProvider(a, tmp_path)
+    assert cached.complete("s", "p") == "answer to p"  # text and JSON are stored apart
+    assert a.calls == 2
+
+
+def test_cache_never_stores_a_failed_call(tmp_path):
+    inner = CountingProvider(fail_first=1)
+    cached = CachedProvider(inner, tmp_path)
+    with pytest.raises(LLMError):
+        cached.complete_json("s", "p", {})
+    assert cached.complete_json("s", "p", {}) == {"ranking": [2, 1]}
+    assert inner.calls == 2 and cached.hits == 0
+    assert not list(tmp_path.rglob("*.tmp"))
+
+
+def test_cache_ignores_an_unreadable_entry(tmp_path):
+    inner = CountingProvider()
+    cached = CachedProvider(inner, tmp_path)
+    cached.complete_json("s", "p", {})
+    (entry,) = tmp_path.rglob("*.json")
+    entry.write_text("{not json", encoding="utf-8")
+    assert cached.complete_json("s", "p", {}) == {"ranking": [2, 1]}
+    assert inner.calls == 2
+
+
+def test_get_provider_caches_anthropic_unless_turned_off(monkeypatch, tmp_path):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "test-key-not-real")
+    monkeypatch.setenv("RAGLAB_CACHE_DIR", str(tmp_path))
+    monkeypatch.delenv("LLM_CACHE", raising=False)
+    provider = get_provider("anthropic")
+    assert isinstance(provider, CachedProvider)
+    assert provider.cache_dir == tmp_path / "llm"
+    monkeypatch.setenv("LLM_CACHE", "off")
+    assert isinstance(get_provider("anthropic"), AnthropicProvider)

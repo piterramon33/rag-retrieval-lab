@@ -7,9 +7,12 @@ and JSON matching a schema (listwise reranking). Add a provider by implementing
 
 from __future__ import annotations
 
+import hashlib
 import json
+import os
 import re
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any, Protocol
 
 from raglab.settings import get_settings
@@ -108,6 +111,74 @@ class AnthropicProvider:
         return json.loads(self._text(response))
 
 
+class CachedProvider:
+    """Wraps a provider and keeps every successful answer on disk, one file per request.
+
+    A long paid evaluation that stops part-way (a spending limit, a network
+    error, a closed laptop) can then be rerun and pays only for the requests it
+    has not made yet; a finished one can be rerun for free. The key covers what
+    changes the answer: provider, model, effort, fallbacks, system prompt,
+    prompt and JSON schema. A call that raises is never stored.
+    """
+
+    def __init__(self, provider: LLMProvider, cache_dir: str | Path) -> None:
+        self.provider = provider
+        self.name = provider.name
+        self.cache_dir = Path(cache_dir)
+        self.hits = 0
+
+    @property
+    def usage(self) -> dict[str, int]:
+        """The wrapped provider's API usage, plus how many answers came from the cache."""
+        return {**getattr(self.provider, "usage", {}), "cached_responses": self.hits}
+
+    def _key(self, kind: str, system: str, prompt: str, schema: dict[str, Any] | None) -> str:
+        identity = {
+            "kind": kind,
+            "provider": self.provider.name,
+            "model": getattr(self.provider, "model", ""),
+            "effort": getattr(self.provider, "effort", ""),
+            "fallbacks": getattr(self.provider, "fallbacks", None),
+            "system": system,
+            "prompt": prompt,
+            "schema": schema,
+        }
+        blob = json.dumps(identity, sort_keys=True, ensure_ascii=False)
+        return hashlib.sha256(blob.encode("utf-8")).hexdigest()
+
+    def _path(self, key: str) -> Path:
+        return self.cache_dir / key[:2] / f"{key}.json"
+
+    def _cached(self, key: str, call: Callable[[], Any]) -> Any:
+        path = self._path(key)
+        try:
+            entry = json.loads(path.read_text(encoding="utf-8"))
+            if isinstance(entry, dict) and "response" in entry:
+                self.hits += 1
+                return entry["response"]
+        except (OSError, ValueError):
+            pass  # missing or unreadable entry: ask the model again
+        response = call()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        tmp = path.with_name(f"{path.name}.{os.getpid()}.tmp")
+        record = {"model": getattr(self.provider, "model", ""), "response": response}
+        tmp.write_text(json.dumps(record, ensure_ascii=False), encoding="utf-8")
+        os.replace(tmp, path)  # atomic: a crash never leaves a half-written entry
+        return response
+
+    def complete(self, system: str, prompt: str, max_tokens: int = 4096) -> str:
+        key = self._key("text", system, prompt, None)
+        return self._cached(key, lambda: self.provider.complete(system, prompt, max_tokens))
+
+    def complete_json(
+        self, system: str, prompt: str, schema: dict[str, Any], max_tokens: int = 4096
+    ) -> dict[str, Any]:
+        key = self._key("json", system, prompt, schema)
+        return self._cached(
+            key, lambda: self.provider.complete_json(system, prompt, schema, max_tokens)
+        )
+
+
 _PASSAGE_LINE = re.compile(r"^\[(\d+)\]\s+(.*)$", re.MULTILINE)
 _QUESTION_LINE = re.compile(r"^(?:Question|Query):\s*(.*)$", re.MULTILINE)
 _WORD = re.compile(r"[a-z0-9]+")
@@ -169,11 +240,14 @@ def get_provider(name: str | None = None) -> LLMProvider:
     settings = get_settings()
     name = (name or settings.llm_provider).lower()
     if name == "anthropic":
-        return AnthropicProvider(
+        provider = AnthropicProvider(
             model=settings.llm_model,
             effort=settings.llm_effort,
             fallbacks=settings.anthropic_fallbacks,
         )
+        if settings.llm_cache:
+            return CachedProvider(provider, settings.llm_cache_dir)
+        return provider
     if name in PROVIDERS:
         return PROVIDERS[name]()
     raise ValueError(f"unknown LLM provider {name!r}; choose anthropic or {', '.join(PROVIDERS)}")

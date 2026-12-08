@@ -166,16 +166,17 @@ Bring your own data in the BEIR layout: `corpus.jsonl` (`_id`, `title`, `text`),
 | `LLM_EFFORT` | `medium` | `low` … `max` |
 | `ANTHROPIC_FALLBACKS` | `default` | Server-side refusal fallbacks; `off` sends plain requests |
 | `ANTHROPIC_API_KEY` | | Not needed after `ant auth login` |
+| `LLM_CACHE` | `on` | Keep each Claude answer on disk, so a rerun or an interrupted run pays only for new requests; `off` always calls the API |
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Any fastembed text model, or `hashing` |
 | `RERANKER_MODEL` | `Xenova/ms-marco-MiniLM-L-6-v2` | Any fastembed cross-encoder |
-| `RAGLAB_CACHE_DIR` | `~/.cache/raglab` | Model files and the embedding cache |
+| `RAGLAB_CACHE_DIR` | `~/.cache/raglab` | Model files, the embedding cache and the Claude answer cache |
 
 Copy `.env.example` to `.env` to set them.
 
 ## Tests
 
 ```bash
-uv run pytest          # 55 tests, offline
+uv run pytest          # 60 tests, offline
 uv run ruff check . && uv run ruff format --check .
 ```
 
@@ -183,7 +184,7 @@ The tests check the metrics against hand-computed cases (graded nDCG, a query wi
 
 ## Notes and limits
 
-- The tests reach Claude only through a stub client. The Claude SciFact row is the one benchmark that calls the API: it needs credentials and costs about $10 per full run. A reranker call that fails (a refusal or malformed JSON) keeps the dense order for that query and is counted in the results (`reranker_stats`).
+- The tests reach Claude only through a stub client. The Claude SciFact row is the one benchmark that calls the API: it needs credentials and costs about $10 per full run. A reranker call that fails (a refusal or malformed JSON) keeps the dense order for that query and is counted in the results (`reranker_stats`). An error that stops the run, such as a spending limit, ends it instead of filling the remaining queries with first-stage order. Every answer already received is in the disk cache (`LLM_CACHE`), so rerunning the same command pays only for the queries that are missing; `reranker_stats.cached_responses` says how many came from the cache.
 - Latency was measured on a laptop CPU with other work running. Read it as an order of magnitude.
 - Exact search is O(N) per query. Beyond a few hundred thousand chunks, put an ANN index behind the same `search` method.
 
