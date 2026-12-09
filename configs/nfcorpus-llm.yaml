@@ -1,0 +1,26 @@
+# Does the best SciFact pipeline carry over to another domain? On SciFact, Claude
+# reranking the top 20 of weighted hybrid (alpha 0.5) was the best setup
+# (configs/scifact-hybrid-llm.yaml). Here the same pipeline (same depth, model and
+# prompt) runs on NFCorpus; dense stays the baseline so the deltas line up with
+# configs/nfcorpus.yaml. The first stage was chosen from the SciFact results, before
+# any NFCorpus number was seen; nothing was tuned on these test queries.
+#
+# NFCorpus has many relevant documents per query, so reranking only the top 20 caps
+# what Claude can move into the top 10, and recall@100 cannot change.
+#
+# Needs Claude API credentials (`ant auth login` or ANTHROPIC_API_KEY) and costs money:
+# one request per query plus one warm-up, about $11 for the 323 queries. Answers are
+# cached on disk (LLM_CACHE), so an interrupted run resumes without paying twice.
+name: nfcorpus-llm
+dataset: {beir: nfcorpus, split: test}
+k_values: [1, 3, 5, 10, 100]
+primary_metric: ndcg@10
+report_metrics: [ndcg@10, recall@10, recall@100, mrr@10]
+baseline: dense
+defaults:
+  embedding_model: BAAI/bge-small-en-v1.5
+  candidates: 100
+runs:
+  - {name: dense, mode: dense}
+  - {name: hybrid-weighted, mode: hybrid, fusion: weighted, alpha: 0.5}
+  - {name: hybrid-weighted+llm, mode: hybrid, fusion: weighted, alpha: 0.5, reranker: llm, rerank_depth: 20}
