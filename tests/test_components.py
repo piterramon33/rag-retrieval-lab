@@ -91,6 +91,44 @@ def test_embedding_cache_round_trip(tmp_path):
     assert calls == [2, 2]
 
 
+def test_sharded_embedding_matches_one_pass_and_cleans_up(tmp_path):
+    emb = HashingEmbedder(dim=16)
+    texts = [f"doc {i} word{i % 3}" for i in range(10)]
+    sharded = embed_corpus_cached(emb, texts, cache_dir=tmp_path, shard_size=4)
+    assert np.array_equal(sharded, emb.embed_documents(texts))
+    # Same single cache file as an unsharded run, and no shard folder left behind.
+    assert [p.suffix for p in tmp_path.iterdir()] == [".npy"]
+    again = embed_corpus_cached(emb, texts, cache_dir=tmp_path, shard_size=4)
+    assert np.array_equal(again, sharded)
+
+
+def test_sharded_embedding_resumes_after_a_crash(tmp_path):
+    calls: list[int] = []
+
+    class CrashOnSecondShard(HashingEmbedder):
+        crash = True
+
+        def embed_documents(self, texts):
+            calls.append(len(texts))
+            if self.crash and len(calls) == 2:
+                raise KeyboardInterrupt  # stands in for a crash or a shutdown
+            return super().embed_documents(texts)
+
+    emb = CrashOnSecondShard(dim=16)
+    texts = [f"doc {i}" for i in range(10)]
+    with pytest.raises(KeyboardInterrupt):
+        embed_corpus_cached(emb, texts, cache_dir=tmp_path, shard_size=4)
+    assert calls == [4, 4]
+
+    emb.crash = False
+    # A shard cut off mid-write is unreadable; it is encoded again, not trusted.
+    (parts,) = [p for p in tmp_path.iterdir() if p.is_dir()]
+    (parts / "00001.npy").write_bytes(b"truncated")
+    result = embed_corpus_cached(emb, texts, cache_dir=tmp_path, shard_size=4)
+    assert calls == [4, 4, 4, 2]  # the first shard came from disk
+    assert np.array_equal(result, HashingEmbedder(dim=16).embed_documents(texts))
+
+
 def test_top_k_and_vector_index(tmp_path):
     idx, vals = top_k(np.array([0.1, 0.9, 0.5, 0.7]), 2)
     assert idx.tolist() == [1, 3]

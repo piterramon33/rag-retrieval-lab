@@ -195,14 +195,14 @@ Bring your own data in the BEIR layout: `corpus.jsonl` (`_id`, `title`, `text`),
 | `LLM_CACHE` | `on` | Keep each Claude answer on disk, so a rerun or an interrupted run pays only for new requests; `off` always calls the API |
 | `EMBEDDING_MODEL` | `BAAI/bge-small-en-v1.5` | Any fastembed text model, or `hashing` |
 | `RERANKER_MODEL` | `Xenova/ms-marco-MiniLM-L-6-v2` | Any fastembed cross-encoder |
-| `RAGLAB_CACHE_DIR` | `~/.cache/raglab` | Model files, the embedding cache and the Claude answer cache |
+| `RAGLAB_CACHE_DIR` | `~/.cache/raglab` | Model files, the embedding cache and the Claude answer cache. A large corpus is embedded in shards of 2,048 documents, each saved as it finishes, so an interrupted run resumes from the last finished shard |
 
 Copy `.env.example` to `.env` to set them.
 
 ## Tests
 
 ```bash
-uv run pytest          # 60 tests, offline
+uv run pytest          # 62 tests, offline
 uv run ruff check . && uv run ruff format --check .
 ```
 

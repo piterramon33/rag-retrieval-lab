@@ -14,7 +14,10 @@ retrieval models (BGE, E5, Nomic) encode them with different prefixes.
 from __future__ import annotations
 
 import hashlib
+import os
 import re
+import shutil
+import sys
 from itertools import pairwise
 from pathlib import Path
 from typing import Protocol, runtime_checkable
@@ -109,13 +112,45 @@ def get_embedder(name: str) -> Embedder:
     return FastEmbedEmbedder(name)
 
 
+# Texts per resumable shard. A multiple of FastEmbedEmbedder's batch size (64), so a
+# sharded run encodes exactly the same batches as an unsharded one.
+SHARD_SIZE = 2048
+
+
+def _save_atomic(path: Path, matrix: np.ndarray) -> None:
+    """Write ``matrix`` so that a crash leaves either the old file or the new one."""
+    tmp = path.with_name(path.name + ".tmp")
+    with tmp.open("wb") as fh:
+        np.save(fh, matrix)
+    os.replace(tmp, path)
+
+
+def _load_rows(path: Path, rows: int) -> np.ndarray | None:
+    """The saved matrix if it is readable and has ``rows`` rows, else None."""
+    if not path.is_file():
+        return None
+    try:
+        cached = np.load(path)
+    except (OSError, ValueError):
+        return None
+    return cached if cached.shape[0] == rows else None
+
+
 def embed_corpus_cached(
-    embedder: Embedder, texts: list[str], cache_dir: Path | None = None
+    embedder: Embedder,
+    texts: list[str],
+    cache_dir: Path | None = None,
+    shard_size: int = SHARD_SIZE,
 ) -> np.ndarray:
     """Embed documents, caching the matrix on disk keyed by model and exact texts.
 
     Benchmarks re-run many configurations over the same corpus; the cache makes
     every run after the first one skip document encoding.
+
+    A corpus larger than ``shard_size`` is encoded in shards, each saved as soon as
+    it is done, so a run stopped by a crash, a shutdown or Ctrl+C resumes from the
+    last finished shard instead of starting over. At the end the shards are merged
+    into the same single file an unsharded run writes, and removed.
     """
     if cache_dir is None:
         cache_dir = get_settings().embedding_cache_dir
@@ -123,12 +158,38 @@ def embed_corpus_cached(
     for text in texts:
         digest.update(text.encode("utf-8", "replace"))
         digest.update(b"\x00")
-    path = cache_dir / f"{digest.hexdigest()[:32]}.npy"
-    if path.is_file():
-        cached = np.load(path)
-        if cached.shape[0] == len(texts):
-            return cached
-    matrix = embedder.embed_documents(texts)
+    key = digest.hexdigest()[:32]
+    path = cache_dir / f"{key}.npy"
+    cached = _load_rows(path, len(texts))
+    if cached is not None:
+        return cached
     cache_dir.mkdir(parents=True, exist_ok=True)
-    np.save(path, matrix)
+    if len(texts) <= shard_size:
+        matrix = embedder.embed_documents(texts)
+        _save_atomic(path, matrix)
+        return matrix
+
+    parts_dir = cache_dir / f"{key}.parts{shard_size}"
+    parts_dir.mkdir(exist_ok=True)
+    total = len(texts)
+    shards: list[np.ndarray] = []
+    resumed = 0
+    for n, start in enumerate(range(0, total, shard_size)):
+        chunk = texts[start : start + shard_size]
+        shard_path = parts_dir / f"{n:05d}.npy"
+        shard = _load_rows(shard_path, len(chunk))
+        if shard is None:
+            if resumed:
+                print(f"embed corpus: resuming, {resumed} shards already done", file=sys.stderr)
+                resumed = 0
+            shard = embedder.embed_documents(chunk)
+            _save_atomic(shard_path, shard)
+            done = min(start + shard_size, total)
+            print(f"embed corpus: {done}/{total} documents", file=sys.stderr, flush=True)
+        else:
+            resumed += 1
+        shards.append(shard)
+    matrix = np.concatenate(shards)
+    _save_atomic(path, matrix)
+    shutil.rmtree(parts_dir, ignore_errors=True)
     return matrix
