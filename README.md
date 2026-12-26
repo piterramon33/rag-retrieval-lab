@@ -103,6 +103,29 @@ What the numbers support:
 
 Run time on the laptop: about 2 h 45 min to embed the corpus the first time while the laptop was busy with other work (NFCorpus abstracts are longer than SciFact's), then 20 minutes for the five local runs, 19 of them in the cross-encoder. The Claude run took 15 minutes.
 
+### BEIR FiQA
+
+`uv run raglab eval configs/fiqa.yaml`: 57,638 answers from a personal-finance Q&A forum and 648 test questions, about 2.6 relevant answers each. It is the largest corpus here, 11 times SciFact's. The local setups and settings are again the ones used for SciFact, and the Claude row (`uv run raglab eval configs/fiqa-llm.yaml`) runs the same SciFact pipeline unchanged: Claude reranks the top 20 of weighted hybrid. Full output: [`results/fiqa.md`](results/fiqa.md), [`results/fiqa-llm.md`](results/fiqa-llm.md).
+
+| Run | nDCG@10 | Recall@10 | Recall@100 | MRR@10 | Δ nDCG@10 vs dense [95% CI] | p | W/L | p50 latency |
+|---|---:|---:|---:|---:|---|---:|---|---:|
+| BM25 | 0.233 | 0.295 | 0.519 | 0.289 | −0.152 [−0.177, −0.127] | **0.0001** | 91/311 | 27 ms |
+| Dense (bge-small) | 0.385 | 0.440 | **0.687** | 0.465 | baseline | | | 15 ms |
+| Hybrid, RRF | 0.349 | 0.421 | 0.686 | 0.424 | −0.036 [−0.054, −0.018] | **0.0002** | 158/195 | 30 ms |
+| Hybrid, weighted (α = 0.5) | 0.376 | 0.452 | 0.686 | 0.450 | −0.009 [−0.022, +0.005] | 0.24 | 146/187 | 30 ms |
+| Dense + MiniLM cross-encoder@20 | 0.388 | 0.451 | **0.687** | 0.463 | +0.003 [−0.012, +0.019] | 0.66 | 153/159 | 1.4 s |
+| **Hybrid, weighted + Claude Opus 5.5 listwise@20** | **0.504** | **0.514** | 0.686 | **0.619** | +0.119 [+0.101, +0.138] | **0.0001** | 275/59 | 1.4 s |
+
+What the numbers support:
+
+- **The baselines line up with published figures.** BM25 at 0.233 and bge-small at 0.385 are close to the roughly 0.24 and 0.40 reported for FiQA by BEIR and the MTEB leaderboard.
+- **Hybrid does not help here.** Forum questions and answers are worded differently, so BM25 is far behind dense (−0.152), and mixing it in costs nDCG@10: RRF loses 0.036 (p < 0.001) and weighted fusion 0.009 (not significant). Weighted hybrid was slightly ahead on SciFact and significantly ahead on NFCorpus, so whether lexical search adds signal depends on the corpus.
+- **MiniLM changes almost nothing** (+0.003, p = 0.66, better on 153 queries and worse on 159).
+- **Claude gives its largest gain of the three datasets.** On the weighted hybrid top 20 it scores nDCG@10 0.504: +0.128 over weighted hybrid alone (95% CI +0.111 to +0.146, better on 291 queries, worse on 45), +0.119 over dense (275/59) and +0.116 over MiniLM (283/56), all p < 0.001. That is +31% over dense, compared with +14% on SciFact and +23% on NFCorpus. MRR@10 rises from 0.450 to 0.619, so the first useful answer moves up the list. The pipeline was kept unchanged even though its first stage is slightly worse than dense on FiQA, and Claude more than makes up for that. As on NFCorpus there is no dense + Claude row, so this does not show whether Claude on dense candidates would do better still. Recall@100 is fixed by the first stage.
+- **What it costs.** There were 648 requests (the warm-up answer came from the disk cache) and none failed. Forum answers are shorter than abstracts, so each request is smaller: 2.86 M input tokens (about 4,400 per query) and 31.5 k output tokens, $12.06 at list prices, or $0.019 per query. Latency is 1.4 s at p50 and 2.0 s at p95. FiQA is public as well, so the training-data caveat applies.
+
+Run time on the laptop: embedding the corpus took the better part of a day of CPU time, spread over several days because the laptop restarted four times. The embedding cache is saved in 2,048-document shards, so each restart lost only the shard in progress. The last stretch, 14 shards plus the five local runs, took about 5 hours, and the Claude run 16 minutes.
+
 ### Bundled sample corpus (smoke test)
 
 `uv run raglab eval configs/sample.yaml`: 30 support articles, 24 queries.
@@ -139,6 +162,7 @@ uv run raglab eval configs/offline.yaml   # no downloads, hashing embedder + fak
 uv run raglab eval configs/sample.yaml    # real models on the sample corpus, about a minute
 uv run raglab eval configs/scifact.yaml   # downloads BEIR SciFact; ~1 h on a laptop CPU the first time
 uv run raglab eval configs/nfcorpus.yaml  # downloads BEIR NFCorpus; longer abstracts, slower to embed
+uv run raglab eval configs/fiqa.yaml      # downloads BEIR FiQA; 57k answers, many hours to embed on a laptop
 ```
 
 Each run writes `results/<name>.json` (every metric, per-query scores, latencies) and `results/<name>.md` (the tables).
@@ -210,7 +234,7 @@ The tests check the metrics against hand-computed cases (graded nDCG, a query wi
 
 ## Notes and limits
 
-- The tests reach Claude only through a stub client. The Claude rows (two on SciFact, one on NFCorpus) are the only benchmarks that call the API: they need credentials and cost about $10 per full run. A reranker call that fails (a refusal or malformed JSON) keeps the dense order for that query and is counted in the results (`reranker_stats`). An error that stops the run, such as a spending limit, ends it instead of filling the remaining queries with first-stage order. Every answer already received is in the disk cache (`LLM_CACHE`), so rerunning the same command pays only for the queries that are missing; `reranker_stats.cached_responses` says how many came from the cache.
+- The tests reach Claude only through a stub client. The Claude rows (two on SciFact, one each on NFCorpus and FiQA) are the only benchmarks that call the API: they need credentials and cost $10–12 per full run. A reranker call that fails (a refusal or malformed JSON) keeps the dense order for that query and is counted in the results (`reranker_stats`). An error that stops the run, such as a spending limit, ends it instead of filling the remaining queries with first-stage order. Every answer already received is in the disk cache (`LLM_CACHE`), so rerunning the same command pays only for the queries that are missing; `reranker_stats.cached_responses` says how many came from the cache.
 - Latency was measured on a laptop CPU with other work running. Read it as an order of magnitude.
 - Exact search is O(N) per query. Beyond a few hundred thousand chunks, put an ANN index behind the same `search` method.
 
