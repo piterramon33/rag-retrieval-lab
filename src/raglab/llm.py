@@ -61,7 +61,12 @@ class AnthropicProvider:
         if client is None:
             import anthropic  # imported lazily: the SDK is slow to import and unused offline
 
-            client = anthropic.Anthropic()
+            # The SDK gives up connecting after 5 s and retries twice, so one slow
+            # moment on a busy network can end a long benchmark run. Wait up to 30 s to
+            # connect and retry up to five times instead.
+            client = anthropic.Anthropic(
+                timeout=anthropic.Timeout(600.0, connect=30.0), max_retries=5
+            )
         self.client = client
 
     def _create(self, system: str, prompt: str, max_tokens: int, output_config: dict[str, Any]):
