@@ -1,0 +1,18 @@
+# The SciFact counterpart of configs/fiqa-first-stage.yaml. Claude reranked the top 20
+# of both dense (configs/scifact-llm-reranker.yaml) and weighted hybrid
+# (configs/scifact-hybrid-llm.yaml) here, so recall@20 of the two candidate sets can be
+# compared with the two Claude scores query by query, as on FiQA.
+#
+# Local only: no API calls, no cost. Uses the cached corpus embeddings.
+name: scifact-first-stage
+dataset: {beir: scifact, split: test}
+k_values: [10, 20, 100]
+primary_metric: recall@20
+report_metrics: [recall@10, recall@20, ndcg@10, recall@100]
+baseline: dense
+defaults:
+  embedding_model: BAAI/bge-small-en-v1.5
+  candidates: 100
+runs:
+  - {name: dense, mode: dense}
+  - {name: hybrid-weighted, mode: hybrid, fusion: weighted, alpha: 0.5}
