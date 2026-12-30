@@ -1,0 +1,19 @@
+# How many relevant answers does each first stage put in the 20 candidates that the
+# Claude reranker sees? On FiQA, Claude scored 0.504 nDCG@10 on the weighted hybrid
+# top 20 and 0.494 on the dense top 20, even though dense alone ranks better (0.385
+# vs 0.376). Recall@20 tests the likely reason: hybrid may put more relevant answers
+# within reach of the reranker while ordering them worse.
+#
+# Local only: no API calls, no cost. Uses the cached corpus embeddings.
+name: fiqa-first-stage
+dataset: {beir: fiqa, split: test}
+k_values: [10, 20, 100]
+primary_metric: recall@20
+report_metrics: [recall@10, recall@20, ndcg@10, recall@100]
+baseline: dense
+defaults:
+  embedding_model: BAAI/bge-small-en-v1.5
+  candidates: 100
+runs:
+  - {name: dense, mode: dense}
+  - {name: hybrid-weighted, mode: hybrid, fusion: weighted, alpha: 0.5}
