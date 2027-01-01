@@ -52,6 +52,24 @@ flowchart LR
 
 All numbers below come from runs in this repo. The full output is in [`results/`](results/), and each table can be reproduced with the command above it. The hardware is a 4-core laptop CPU (Intel i5-1135G7) running other work at the same time.
 
+### At a glance
+
+nDCG@10 on the three BEIR test sets. All rerankers reorder the top 20.
+
+| Setup | SciFact | NFCorpus | FiQA |
+|---|---:|---:|---:|
+| BM25 | 0.668 | 0.310 | 0.233 |
+| Dense (bge-small) | 0.720 | 0.338 | 0.385 |
+| Hybrid, weighted | 0.736 | 0.356 | 0.376 |
+| Dense + MiniLM cross-encoder | 0.699 | 0.350 | 0.388 |
+| Dense + Claude | 0.795 | 0.403 | 0.494 |
+| **Hybrid, weighted + Claude** | **0.822** | **0.415** | **0.504** |
+
+- **Claude reranking is the largest gain on every dataset:** +14%, +23% and +31% over dense. The small MiniLM cross-encoder is within ±0.021 of dense everywhere.
+- **Whether BM25 helps depends on the corpus.** Weighted hybrid beats dense on SciFact (not significantly) and NFCorpus (significantly), and loses slightly on FiQA, where BM25 is far behind.
+- **Pick a reranker's first stage by recall at the rerank depth.** Claude on hybrid candidates beats Claude on dense ones by +0.027 on SciFact (p = 0.02), +0.012 on NFCorpus (p = 0.04) and +0.011 on FiQA (p = 0.17), even on FiQA where dense alone ranks better. Per query, the gap in recall@20 between the two candidate sets tracks the gap in Claude's score at r = 0.81, 0.80 and 0.84. When both top 20s hold the same number of relevant documents, the two Claude runs differ by about 0.
+- **Cost:** about $9–12 per dataset for each Claude run, $0.018–0.034 per query. SciFact and NFCorpus are public, so Claude may have seen them in training; treat the size of its gains as an upper bound until repeated on your own data.
+
 ### BEIR SciFact
 
 `uv run raglab eval configs/scifact.yaml`: 5,183 scientific abstracts, 300 test claims with expert relevance labels. All settings were fixed before the run; nothing was tuned on these queries. Full output: [`results/scifact.md`](results/scifact.md), [`results/scifact.json`](results/scifact.json). The bge-reranker row is a follow-up run, `uv run raglab eval configs/scifact-bge-reranker.yaml`, with the same first stage and depth ([`results/scifact-bge-reranker.md`](results/scifact-bge-reranker.md)). So are the two Claude rows: `uv run raglab eval configs/scifact-llm-reranker.yaml` reranks dense ([`results/scifact-llm-reranker.md`](results/scifact-llm-reranker.md)), and `uv run raglab eval configs/scifact-hybrid-llm.yaml` reranks weighted hybrid ([`results/scifact-hybrid-llm.md`](results/scifact-hybrid-llm.md)).
