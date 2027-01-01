@@ -6,7 +6,7 @@
 # Local only: no API calls, no cost. Uses the cached corpus embeddings.
 name: nfcorpus-first-stage
 dataset: {beir: nfcorpus, split: test}
-k_values: [10, 20, 100]
+k_values: [10, 20, 50, 100]
 primary_metric: recall@20
 report_metrics: [recall@10, recall@20, ndcg@10, recall@100]
 baseline: dense
