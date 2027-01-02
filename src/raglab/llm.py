@@ -90,6 +90,9 @@ class AnthropicProvider:
             raise LLMError(f"the model declined the request (category: {category})")
         if response.stop_reason == "max_tokens":
             raise LLMError("the response hit max_tokens before finishing")
+        if response.stop_reason == "schema_enforcement_failed":
+            # Newer models can end with this instead of JSON that fits the schema.
+            raise LLMError("the response did not match the JSON schema")
         return response
 
     def _count(self, usage: Any) -> None:
@@ -131,6 +134,14 @@ class CachedProvider:
         self.name = provider.name
         self.cache_dir = Path(cache_dir)
         self.hits = 0
+
+    @property
+    def model(self) -> str:
+        return getattr(self.provider, "model", "")
+
+    @property
+    def effort(self) -> str:
+        return getattr(self.provider, "effort", "")
 
     @property
     def usage(self) -> dict[str, int]:

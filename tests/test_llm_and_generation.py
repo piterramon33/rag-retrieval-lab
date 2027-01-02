@@ -123,7 +123,7 @@ def test_anthropic_json_uses_structured_output_without_fallbacks():
     }
 
 
-@pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens"])
+@pytest.mark.parametrize("stop_reason", ["refusal", "max_tokens", "schema_enforcement_failed"])
 def test_anthropic_bad_stop_reasons_raise(stop_reason):
     client, _, _ = stub_client(stop_reason=stop_reason)
     with pytest.raises(LLMError):
@@ -259,3 +259,13 @@ def test_get_provider_caches_anthropic_unless_turned_off(monkeypatch, tmp_path):
     assert provider.cache_dir == tmp_path / "llm"
     monkeypatch.setenv("LLM_CACHE", "off")
     assert isinstance(get_provider("anthropic"), AnthropicProvider)
+
+
+def test_llm_reranker_stats_name_the_model(tmp_path):
+    client, _, _ = stub_client()
+    provider = CachedProvider(
+        AnthropicProvider(model="claude-haiku-5-5", effort="low", client=client), tmp_path
+    )
+    stats = LLMReranker(provider).stats()
+    assert stats["model"] == "claude-haiku-5-5"
+    assert stats["effort"] == "low"

@@ -169,6 +169,11 @@ class LLMReranker:
     def stats(self) -> dict[str, Any]:
         """Calls, failures and token usage so far (usage only if the provider tracks it)."""
         out: dict[str, Any] = {"calls": self.calls, "failures": len(self.failures)}
+        # Which model answered, so a results file says what produced its numbers.
+        for field in ("model", "effort"):
+            value = getattr(self.provider, field, "")
+            if value:
+                out[field] = value
         out.update(getattr(self.provider, "usage", {}))
         return out
 
