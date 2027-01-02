@@ -1,0 +1,23 @@
+# Does a deeper rerank help? Claude reorders the top 50 of weighted hybrid instead of
+# the top 20, on the first 300 FiQA test queries. Everything else (model, prompt,
+# first stage) matches configs/fiqa-llm.yaml, whose per-query depth-20 scores are the
+# comparison, matched by query id. Going from the top 20 to the top 50 adds recall of
+# +0.092 on FiQA (configs/fiqa-first-stage.yaml), the most of the three datasets.
+#
+# Needs Claude API credentials (`ant auth login` or ANTHROPIC_API_KEY) and costs money:
+# about 2.5 times the tokens per query of the depth-20 run, roughly $14 for 300
+# queries. Answers are cached on disk (LLM_CACHE), so an interrupted run resumes
+# without paying twice.
+name: fiqa-depth50-llm
+dataset: {beir: fiqa, split: test}
+max_queries: 300
+k_values: [1, 3, 5, 10, 100]
+primary_metric: ndcg@10
+report_metrics: [ndcg@10, recall@10, recall@100, mrr@10]
+baseline: hybrid-weighted
+defaults:
+  embedding_model: BAAI/bge-small-en-v1.5
+  candidates: 100
+runs:
+  - {name: hybrid-weighted, mode: hybrid, fusion: weighted, alpha: 0.5}
+  - {name: hybrid-weighted+llm@50, mode: hybrid, fusion: weighted, alpha: 0.5, reranker: llm, rerank_depth: 50}
